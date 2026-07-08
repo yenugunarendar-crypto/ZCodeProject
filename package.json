@@ -1,0 +1,12 @@
+{
+  "name": "youtube-channel-viewer",
+  "version": "1.0.0",
+  "description": "Playwright script to watch videos from your YouTube channel",
+  "scripts": {
+    "start": "node watch-channel.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0",
+    "dotenv": "^16.4.7"
+  }
+}
