@@ -1,15 +1,20 @@
 # YouTube Shorts Viewer — Playwright Automation
 
-A Playwright automation script that opens a real Chrome browser, lets you log in to YouTube manually, then navigates directly to your channel's Shorts page and watches **every Short for 2 minutes** each.
+A Playwright automation script that opens a browser, signs in to YouTube, then navigates to your channel's Shorts page and watches every Short for a configurable duration.
+
+**Works both locally (headful, manual login) and on GitHub Actions (headless, auto-login).**
+
+---
 
 ## How It Works
 
-1. **Opens a real Chrome browser** (uses your installed Chrome to bypass YouTube's bot detection)
-2. **You log in manually** — sign in with your Google account (up to 2 minutes)
+1. **Opens a browser** — your installed Chrome (local) or Playwright's Chromium (CI)
+2. **Signs in to YouTube** — manual login (local) or auto-login with credentials (CI)
 3. **Navigates directly** to `youtube.com/@yourchannel/shorts`
 4. **Scrolls** to load all Shorts from your channel grid
-5. **Opens each Short** and watches for **2 minutes** with a live countdown
-6. **Closes** when all Shorts are done
+5. **Opens each Short** and watches for the configured duration
+6. **Clicks play** to ensure playback is active
+7. **Moves on** to the next Short when done
 
 ---
 
@@ -18,90 +23,118 @@ A Playwright automation script that opens a real Chrome browser, lets you log in
 ### Prerequisites
 
 - **Node.js 18+** — download from [nodejs.org](https://nodejs.org/)
-- **Google Chrome** installed at the default path
+- **Google Chrome** installed (for local mode with real browser)
 - A Google / YouTube account
 
-### Step-by-Step Instructions
-
-#### Step 1: Install dependencies
-
-Open a terminal (Command Prompt, PowerShell, or VS Code terminal) in the project folder and run:
+### Step 1: Install dependencies
 
 ```bash
 npm install
 ```
 
-This installs `playwright` and `dotenv`.
-
-#### Step 2: Install Playwright browsers
+### Step 2: Install Playwright browsers
 
 ```bash
 npx playwright install chromium
 ```
 
-This downloads the Playwright driver (the script uses your real Chrome, but this is still required).
+### Step 3: Configure your channel name
 
-#### Step 3: Configure your channel name
-
-Open the `.env` file in any text editor and replace the placeholder with your channel handle:
+Open the `.env` file and replace the placeholder:
 
 ```env
 YOUTUBE_CHANNEL_NAME=@yourchannelhandle
 ```
 
-> **Where to find your handle:** Open your channel on YouTube and look at the URL — it will look like `youtube.com/@YourHandle`. Use the part after `@`.
-
-#### Step 4: Run the script
+### Step 4: Run the script
 
 ```bash
 npm start
 ```
 
-Or directly:
-
-```bash
-node watch-channel.mjs
-```
-
-#### Step 5: Log in to YouTube
+### Step 5: Log in to YouTube
 
 - A Chrome window will open automatically
-- **Sign in with your Google account** when prompted
-- The script will **auto-detect** when you're logged in (within 2 minutes) and continue automatically
+- **Sign in with your Google account**
+- The script will **auto-detect** when you're logged in and continue
 
-#### Step 6: Let it run
+### Step 6: Let it run
 
-- The script will navigate to your channel's Shorts page
-- It will open each Short and watch for 2 minutes
-- You'll see a live countdown in the terminal like `30s elapsed / 90s remaining`
-- Don't close the browser window while it's running!
+- You'll see a live countdown: `30s elapsed / 90s remaining`
+- **Don't close the browser** while it's running!
+
+---
+
+## Run on GitHub Actions (CI)
+
+### Prerequisites
+
+- Your code pushed to a GitHub repository
+- Your Google account credentials
+
+### Step 1: Set up GitHub Secrets
+
+Go to your repository → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**
+
+Add these 3 secrets:
+
+| Secret | Value | Example |
+|--------|-------|---------|
+| `YOUTUBE_CHANNEL_NAME` | Your channel handle | `@narendarreddy9464` |
+| `GOOGLE_EMAIL` | Your Google account email | `you@gmail.com` |
+| `GOOGLE_PASSWORD` | Your Google password (or App Password) | `your-password` |
+
+> **💡 Tip:** If you have 2FA enabled, you may need to generate an [App Password](https://myaccount.google.com/apppasswords) instead of using your regular password.
+
+### Step 2: Trigger the workflow
+
+Go to your repository → **Actions** tab → Select **"YouTube Shorts Viewer"** → Click **"Run workflow"**
+
+### Step 3: Monitor the run
+
+- The workflow runs in **headless mode** (no visible browser)
+- Each Short is watched for **1 minute** (configurable)
+- Job timeout is **60 minutes** max
+- Check the logs to see progress
+
+### CI Configuration
+
+You can customize the CI behavior by editing `.github/workflows/node-ci.yml`:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `HEADLESS` | `"true"` | Always `"true"` in CI |
+| `WATCH_DURATION_MS` | `"60000"` (1 min) | Milliseconds per Short |
+| `timeout-minutes` | `60` | Max workflow runtime |
 
 ---
 
 ## Configuration
 
-All settings are in `watch-channel.mjs` at the top of the file:
+All settings can be overridden via environment variables:
 
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `WATCH_DURATION_MS` | `2 * 60 * 1000` (2 min) | How long each Short plays |
-| `LOGIN_WAIT_TIMEOUT` | `120_000` (2 min) | Max time to wait for manual login |
-
-To change how long each Short is watched, edit this line:
-
-```javascript
-const WATCH_DURATION_MS = 2 * 60 * 1000; // change to e.g. 5 * 60 * 1000 for 5 minutes
-```
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `YOUTUBE_CHANNEL_NAME` | (required) | Channel handle (e.g. `@narendarreddy9464`) |
+| `WATCH_DURATION_MS` | `120000` (2 min) | Watch time per Short |
+| `HEADLESS` | `"false"` | `"true"` for CI, `"false"` for local |
+| `CHROME_PATH` | (none) | Custom Chrome path (local only) |
+| `GOOGLE_EMAIL` | (none) | Auto-login email (CI mode) |
+| `GOOGLE_PASSWORD` | (none) | Auto-login password (CI mode) |
+| `LOGIN_WAIT_TIMEOUT` | `120000` (2 min) | Manual login timeout |
 
 ---
 
 ## File Structure
 
 ```
-├── .env                  # Your channel name config
-├── package.json          # Dependencies & npm scripts
-├── watch-channel.mjs     # Main Playwright script
-└── README.md             # This file
+├── .github/workflows/
+│   └── node-ci.yml          # GitHub Actions workflow
+├── .env                     # Local config (not committed)
+├── .gitignore
+├── package.json
+├── watch-channel.mjs        # Main script
+└── README.md
 ```
 
 ---
@@ -109,24 +142,27 @@ const WATCH_DURATION_MS = 2 * 60 * 1000; // change to e.g. 5 * 60 * 1000 for 5 m
 ## Troubleshooting
 
 ### "No Shorts found on the channel"
-- Check that your `YOUTUBE_CHANNEL_NAME` in `.env` is correct (including the `@`)
-- Make sure your channel actually has Shorts uploaded
+- Verify your `YOUTUBE_CHANNEL_NAME` is correct (including the `@`)
+- Ensure your channel has Shorts uploaded
 
-### "Timed out waiting for login"
-- You have 2 minutes to complete login — if you need more time, increase `LOGIN_WAIT_TIMEOUT` in the script
-- Make sure you fully complete the sign-in (including any 2FA)
+### "Auto-login failed" (CI)
+- Check that `GOOGLE_EMAIL` and `GOOGLE_PASSWORD` secrets are set correctly
+- If you use 2FA, generate an [App Password](https://myaccount.google.com/apppasswords)
+- Google may block sign-in from new locations — check for a "suspicious activity" email
+
+### "Timed out waiting for login" (Local)
+- You have 2 minutes to complete login — increase `LOGIN_WAIT_TIMEOUT` if needed
+- Complete the full sign-in including any 2FA
 
 ### Browser closes immediately
-- Don't close the Chrome window manually while the script is running
+- Don't close the Chrome window manually
 - If it crashes, just run `npm start` again
-
-### YouTube shows "confirm you're not a bot"
-- This happens occasionally — complete the captcha manually and the script will continue
 
 ---
 
 ## Notes
 
-- The script uses your **installed Chrome** (not Playwright's Chromium) to avoid YouTube's automated-browser detection
-- Watch time counts toward YouTube's engagement metrics naturally
+- **Local mode**: Uses your installed Chrome to avoid YouTube's bot detection
+- **CI mode**: Uses Playwright's bundled Chromium in headless mode
 - The script does **not** click like/subscribe — it only watches
+- Watch time counts toward YouTube's engagement metrics

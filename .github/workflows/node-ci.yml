@@ -1,18 +1,15 @@
-name: Node.js CI
+name: YouTube Shorts Viewer
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_dispatch: # Manual trigger only
 
 jobs:
-  build:
+  watch-shorts:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -20,7 +17,16 @@ jobs:
           node-version: "18"
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Run Playwright script
-        run: npm start
+      - name: Install Playwright browsers with system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Run YouTube Shorts Viewer
+        env:
+          YOUTUBE_CHANNEL_NAME: ${{ secrets.YOUTUBE_CHANNEL_NAME }}
+          GOOGLE_EMAIL: ${{ secrets.GOOGLE_EMAIL }}
+          GOOGLE_PASSWORD: ${{ secrets.GOOGLE_PASSWORD }}
+          HEADLESS: "true"
+          WATCH_DURATION_MS: "60000"
+        run: node watch-channel.mjs
