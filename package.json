@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "Playwright script to watch videos from your YouTube channel",
   "scripts": {
-    "start": "node watch-channel.mjs"
+    "start": "node watch-channel.mjs",
+    "test": "echo \"No tests\" && exit 0"
   },
   "dependencies": {
     "playwright": "^1.52.0",
