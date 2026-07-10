@@ -1,5 +1,6 @@
 import { chromium } from "playwright";
 import dotenv from "dotenv";
+import fs from "fs";
 
 dotenv.config();
 
@@ -10,6 +11,7 @@ const LOGIN_WAIT_TIMEOUT = parseInt(process.env.LOGIN_WAIT_TIMEOUT, 10) || 120_0
 
 // CI mode: if HEADLESS env is set to "true", run in headless mode (no display)
 const isHeadless = process.env.HEADLESS === "true";
+const isCI = process.env.CI_MODE === "true";
 
 // Browser: use custom Chrome path only if explicitly set (local Windows),
 // otherwise use Playwright's bundled Chromium (works on Linux CI)
@@ -27,6 +29,20 @@ if (!CHANNEL_NAME || CHANNEL_NAME === "YOUR_CHANNEL_NAME_HERE") {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Save a debug screenshot (only in CI mode or when debug env is set).
+ */
+async function debugScreenshot(page, name) {
+  if (!isCI && process.env.DEBUG !== "true") return;
+  try {
+    const path = `debug-${name}.png`;
+    await page.screenshot({ path, fullPage: false });
+    console.log(`   📸 Debug screenshot saved: ${path}`);
+  } catch {
+    // ignore screenshot failures
+  }
+}
+
+/**
  * Wait until the user is signed in (checks for avatar/profile indicators).
  */
 async function detectLogin(page) {
@@ -38,6 +54,8 @@ async function detectLogin(page) {
     'button[aria-label*="Account"]',
     'a[href*="https://accounts.google.com/SignOutOptions"]',
     '#topbar #end img',
+    'ytd-topbar-menu-button-renderer',
+    'yt-multi-page-menu-renderer #avatar-btn',
   ];
 
   let loggedIn = false;
@@ -57,7 +75,7 @@ async function detectLogin(page) {
 
 /**
  * Auto-login using GOOGLE_EMAIL and GOOGLE_PASSWORD env vars.
- * Fills in the Google sign-in form automatically.
+ * Handles multiple Google sign-in flows with retry logic.
  */
 async function autoLogin(page) {
   const email = process.env.GOOGLE_EMAIL;
@@ -67,63 +85,256 @@ async function autoLogin(page) {
     console.error(
       "❌  GOOGLE_EMAIL and GOOGLE_PASSWORD must be set for auto-login."
     );
+    console.error("   For CI: add them as GitHub Secrets.");
+    console.error("   For local: add them to your .env file.");
     process.exit(1);
   }
 
   console.log("🔑  Auto-login mode — signing in with Google credentials …");
+  console.log(`   Email: ${email.replace(/(.{2})(.*)(@.*)/, "$1***$3")}`);
 
-  // Navigate to YouTube sign-in page
-  await page.goto("https://accounts.google.com/ServiceLogin?service=youtube");
-  await sleep(3000);
-
-  // Step 1: Enter email
-  const emailInput = page.locator('input[type="email"], input[name="Email"]');
-  await emailInput.waitFor({ state: "visible", timeout: 15000 });
-  await emailInput.fill(email);
-  await sleep(500);
-  await page.locator('input[type="email"] ~ div button, #identifierNext, button:has-text("Next")').click();
+  // Navigate to YouTube first, then click Sign In (more reliable than direct accounts.google.com)
+  console.log("   → Navigating to YouTube …");
+  await page.goto("https://www.youtube.com", { waitUntil: "domcontentloaded" });
   await sleep(4000);
+  await debugScreenshot(page, "01-youtube-home");
 
-  // Step 2: Enter password
-  const passwordInput = page.locator('input[type="password"], input[name="Passwd"]');
-  await passwordInput.waitFor({ state: "visible", timeout: 15000 });
-  await passwordInput.fill(password);
-  await sleep(500);
-  await page.locator('#passwordNext, button:has-text("Next")').click();
-  await sleep(6000);
+  // Click the Sign In button on YouTube
+  let signInClicked = false;
+  const signInSelectors = [
+    'a[href*="accounts.google.com/ServiceLogin"]',
+    'button[aria-label="Sign in"]',
+    'ytd-button-renderer:has-text("Sign in") a',
+    'a:has-text("Sign in")',
+    '#signin-button',
+    'paper-button:has-text("Sign in")',
+  ];
 
-  // Step 3: Handle "Stay signed in?" prompt if it appears
-  try {
-    const staySignedIn = page.locator('#dWYA9bO9 input[type="checkbox"]');
-    if (await staySignedIn.isVisible({ timeout: 3000 })) {
-      // Uncheck "Stay signed in" for security
-      await staySignedIn.uncheck();
+  for (const sel of signInSelectors) {
+    try {
+      const btn = page.locator(sel).first();
+      if (await btn.isVisible({ timeout: 2000 })) {
+        console.log(`   → Found sign-in button (${sel}), clicking …`);
+        await btn.click();
+        signInClicked = true;
+        await sleep(5000);
+        await debugScreenshot(page, "02-after-signin-click");
+        break;
+      }
+    } catch {
+      continue;
     }
-    const nextBtn = page.locator('button:has-text("Next"), #submit');
-    if (await nextBtn.isVisible({ timeout: 2000 })) {
-      await nextBtn.click();
-      await sleep(4000);
-    }
-  } catch {
-    // No "Stay signed in" prompt — that's fine
   }
 
-  // Step 4: Handle "Use your Google Account" transition if shown
-  try {
-    const useAccount = page.locator('button:has-text("Use your Google Account"), a:has-text("Use your Google Account")');
-    if (await useAccount.isVisible({ timeout: 3000 })) {
-      await useAccount.click();
-      await sleep(4000);
-    }
-  } catch {
-    // Not shown
+  // If sign-in button not found, try navigating directly to accounts.google.com
+  if (!signInClicked) {
+    console.log("   → Sign-in button not found on YouTube, navigating directly to Google sign-in …");
+    await page.goto("https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Fnext%3D%252F&hl=en");
+    await sleep(5000);
+    await debugScreenshot(page, "02-google-signin-page");
   }
 
-  // Step 5: Navigate to YouTube and wait for login to take effect
-  await page.goto("https://www.youtube.com");
+  // ── Step 1: Enter email ──
+  console.log("   → Looking for email input …");
+  const emailSelectors = [
+    'input[type="email"]',
+    'input[name="identifier"]',
+    'input[name="Email"]',
+    '#identifierId',
+  ];
+
+  let emailEntered = false;
+  for (const sel of emailSelectors) {
+    try {
+      const input = page.locator(sel).first();
+      await input.waitFor({ state: "visible", timeout: 10000 });
+      console.log(`   → Found email input (${sel}), filling …`);
+      await input.click();
+      await sleep(500);
+      await input.fill("");
+      await input.type(email, { delay: 50 });
+      await sleep(800);
+      emailEntered = true;
+      break;
+    } catch {
+      continue;
+    }
+  }
+
+  if (!emailEntered) {
+    console.error("   ❌  Could not find email input field.");
+    await debugScreenshot(page, "error-no-email-input");
+    console.error("   → Google may be showing a CAPTCHA or the page layout changed.");
+    console.error("   → Check the uploaded debug screenshots in the GitHub Actions artifacts.");
+    process.exit(1);
+  }
+
+  await debugScreenshot(page, "03-email-filled");
+
+  // Click Next after email
+  const emailNextSelectors = [
+    '#identifierNext',
+    'button:has-text("Next")',
+    'div#identifierNext button',
+  ];
+
+  for (const sel of emailNextSelectors) {
+    try {
+      const btn = page.locator(sel).first();
+      if (await btn.isVisible({ timeout: 2000 })) {
+        await btn.click();
+        console.log("   → Clicked Next (email step)");
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+
   await sleep(5000);
+  await debugScreenshot(page, "04-after-email-next");
 
-  // Verify login worked
+  // ── Step 2: Enter password ──
+  console.log("   → Looking for password input …");
+  const passwordSelectors = [
+    'input[type="password"]',
+    'input[name="Passwd"]',
+    'input[name="password"]',
+  ];
+
+  let passwordEntered = false;
+  for (const sel of passwordSelectors) {
+    try {
+      const input = page.locator(sel).first();
+      await input.waitFor({ state: "visible", timeout: 10000 });
+      console.log(`   → Found password input (${sel}), filling …`);
+      await input.click();
+      await sleep(500);
+      await input.fill("");
+      await input.type(password, { delay: 50 });
+      await sleep(800);
+      passwordEntered = true;
+      break;
+    } catch {
+      continue;
+    }
+  }
+
+  if (!passwordEntered) {
+    console.error("   ❌  Could not find password input field.");
+    await debugScreenshot(page, "error-no-password-input");
+    console.error("   → Possible reasons:");
+    console.error("     - Wrong email (Google shows error before password step)");
+    console.error("     - CAPTCHA / phone verification required");
+    console.error("     - Google blocked automated sign-in from this IP");
+    console.error("   → Check the uploaded debug screenshots.");
+    process.exit(1);
+  }
+
+  await debugScreenshot(page, "05-password-filled");
+
+  // Click Next after password
+  const passwordNextSelectors = [
+    '#passwordNext',
+    'button:has-text("Next")',
+    'div#passwordNext button',
+  ];
+
+  for (const sel of passwordNextSelectors) {
+    try {
+      const btn = page.locator(sel).first();
+      if (await btn.isVisible({ timeout: 2000 })) {
+        await btn.click();
+        console.log("   → Clicked Next (password step)");
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  await sleep(6000);
+  await debugScreenshot(page, "06-after-password-next");
+
+  // ── Step 3: Handle post-login screens ──
+
+  // Check for various post-login states
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const currentUrl = page.url();
+
+    // If we're already on YouTube, check for logged-in state
+    if (currentUrl.includes("youtube.com")) {
+      if (await detectLogin(page)) {
+        console.log("✅  Auto-login successful.\n");
+        return;
+      }
+    }
+
+    await debugScreenshot(page, `07-postlogin-check-${attempt}`);
+
+    // Handle "Stay signed in?" prompt
+    try {
+      const staySignedBtn = page.locator('#dWYA9bO9 button, button:has-text("Next")').first();
+      if (await staySignedBtn.isVisible({ timeout: 2000 })) {
+        console.log("   → Handling 'Stay signed in' prompt …");
+        // Uncheck "Stay signed in" for security
+        try {
+          const checkbox = page.locator('#dWYA9bO9 input[type="checkbox"]');
+          if (await checkbox.isVisible({ timeout: 1000 })) {
+            await checkbox.uncheck();
+          }
+        } catch {}
+        await staySignedBtn.click();
+        await sleep(4000);
+        continue;
+      }
+    } catch {}
+
+    // Handle "Use your Google Account"
+    try {
+      const useAccountBtn = page.locator('button:has-text("Use your Google Account"), a:has-text("Use your Google Account")');
+      if (await useAccountBtn.isVisible({ timeout: 2000 })) {
+        console.log("   → Clicking 'Use your Google Account' …");
+        await useAccountBtn.first().click();
+        await sleep(4000);
+        continue;
+      }
+    } catch {}
+
+    // Handle "Verify it's you" / phone verification
+    try {
+      const verifyText = page.locator('text=/verify.*you/i');
+      if (await verifyText.isVisible({ timeout: 2000 })) {
+        console.error("   ❌  Google is asking for additional verification (phone/CAPTCHA).");
+        console.error("   → Automated login cannot proceed. You may need to:");
+        console.error("     1. Use an App Password if 2FA is enabled");
+        console.error("     2. Allow less secure sign-in for this account");
+        console.error("     3. Use a different Google account without 2FA");
+        await debugScreenshot(page, "error-verification-required");
+        process.exit(1);
+      }
+    } catch {}
+
+    // Handle account selection page (multiple accounts on same browser)
+    try {
+      const accountList = page.locator('ul[role="listbox"] li, div[role="listbox"] li, .bDFQbe li');
+      if (await accountList.first().isVisible({ timeout: 2000 })) {
+        console.log("   → Account selection page detected, selecting first account …");
+        await accountList.first().click();
+        await sleep(4000);
+        continue;
+      }
+    } catch {}
+
+    await sleep(3000);
+  }
+
+  // Step 4: Navigate to YouTube and wait for login to take effect
+  console.log("   → Navigating to YouTube to verify login …");
+  await page.goto("https://www.youtube.com", { waitUntil: "domcontentloaded" });
+  await sleep(5000);
+  await debugScreenshot(page, "08-youtube-verify");
+
   if (await detectLogin(page)) {
     console.log("✅  Auto-login successful.\n");
     return;
@@ -141,7 +352,9 @@ async function autoLogin(page) {
   }
 
   console.error("❌  Auto-login failed — could not detect logged-in state.");
+  console.error("   Current URL: " + page.url());
   console.error("   Check your GOOGLE_EMAIL and GOOGLE_PASSWORD credentials.");
+  await debugScreenshot(page, "error-login-failed");
   process.exit(1);
 }
 
@@ -177,9 +390,10 @@ async function collectChannelShorts(page) {
   const shortsUrl = `https://www.youtube.com/${handle}/shorts`;
 
   console.log(`📂  Navigating directly to: ${shortsUrl}`);
-  await page.goto(shortsUrl);
+  await page.goto(shortsUrl, { waitUntil: "domcontentloaded" });
   await sleep(6000);
   console.log(`   → Current URL: ${page.url()}\n`);
+  await debugScreenshot(page, "shorts-page");
 
   // Scroll to load all shorts in the grid
   console.log("⏳  Scrolling to load all Shorts from the channel …");
@@ -234,6 +448,7 @@ async function watchShort(page, videoId, index, total) {
 
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await sleep(4000);
+  await debugScreenshot(page, `short-${index + 1}-loaded`);
 
   // Dismiss popups
   try {
@@ -374,6 +589,9 @@ async function main() {
       "--disable-blink-features=AutomationControlled",
       "--no-first-run",
       "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-component-extensions-with-background-pages",
+      "--disable-background-networking",
     ],
   };
 
@@ -386,8 +604,14 @@ async function main() {
     viewport: { width: 1280, height: 720 },
     userAgent:
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    locale: "en-US",
+    timezoneId: "America/New_York",
   });
   const page = await context.newPage();
+
+  // Set default timeouts
+  page.setDefaultTimeout(30000);
+  page.setDefaultNavigationTimeout(60000);
 
   // ── Step 1: Login ──
   if (process.env.GOOGLE_EMAIL && process.env.GOOGLE_PASSWORD) {
